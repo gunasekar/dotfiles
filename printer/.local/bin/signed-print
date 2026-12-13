@@ -1,25 +1,30 @@
 #!/usr/bin/env -S uv run --script --quiet
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyhanko>=0.38", "pikepdf>=10"]
+# dependencies = ["pyhanko>=0.38", "pikepdf>=10", "certifi"]
 # ///
 """Verify a signed PDF's signatures, then write a flattened "printed" copy.
 
 Does what printing from Acrobat does, without Acrobat: validates every signature
 against the trust roots in ~/.local/share/signed-print/trust, and only if all of
 them are valid writes <name>_printed_<stamp>.pdf with the validity mark shown as
-verified. See printer/README.md.
+verified. --show-chain and --add-root help trust a new issuer. See
+printer/README.md.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import warnings
 from pathlib import Path
 
@@ -27,15 +32,23 @@ from pathlib import Path
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 warnings.filterwarnings("ignore", message=".*deprecated.*")
 
+import certifi  # noqa: E402
 import pikepdf  # noqa: E402
-from asn1crypto import pem, x509  # noqa: E402
+from asn1crypto import cms, pem, x509  # noqa: E402
 from pyhanko.pdf_utils.reader import PdfFileReader  # noqa: E402
 from pyhanko.sign.validation import async_validate_pdf_signature  # noqa: E402
 from pyhanko.sign.validation.status import PdfSignatureStatus  # noqa: E402
 from pyhanko_certvalidator import ValidationContext  # noqa: E402
 from pyhanko_certvalidator.fetchers.aiohttp_fetchers import AIOHttpFetcherBackend  # noqa: E402
 
+# A python.org Python has no CA bundle for TLS until "Install Certificates" is run, so
+# HTTPS fetches of issuer certificates (urllib here, aiohttp in pyHanko) would fail.
+os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
 TRUST_DIR = Path.home() / ".local/share/signed-print/trust"
+# Optional stow package that owns TRUST_DIR, e.g. ~/.dotfiles-private/signed-print.
+# When set, --add-root saves roots there and restows, so they sync through that repo.
+TRUST_REPO = os.environ.get("SIGNED_PRINT_TRUST_REPO")
 
 # Legacy Acrobat signature appearances (layers n0..n4) leave n1 (validity mark) and
 # n4 (status text) for the validating viewer to fill. These reproduce what Acrobat
@@ -53,22 +66,42 @@ Q
 STATUS = b"0.137 0.122 0.125 rg BT /F1 24.894 Tf 0 76.783 Td (Signature valid) Tj ET\n"
 
 
-def load_cert(path: Path) -> x509.Certificate:
-    data = path.read_bytes()
+def parse_certs(data: bytes) -> list[x509.Certificate]:
+    """Certificates from PEM (one or many), DER, or a PKCS#7 bundle (.p7c/.p7b)."""
     if pem.detect(data):
-        _, _, data = pem.unarmor(data)
-    return x509.Certificate.load(data)
+        return [x509.Certificate.load(der) for _, _, der in pem.unarmor(data, multiple=True)]
+    try:
+        return [x509.Certificate.load(data, strict=True)]
+    except ValueError:
+        signed = cms.ContentInfo.load(data)["content"]
+        return [c.chosen for c in signed["certificates"]]
 
 
-def load_trust() -> tuple[list[x509.Certificate], list[x509.Certificate]]:
+def load_cert(path: Path) -> x509.Certificate:
+    return parse_certs(path.read_bytes())[0]
+
+
+def is_root(cert: x509.Certificate) -> bool:
+    # self_signed is "no", "maybe" or "yes": a string, so test it explicitly.
+    return cert.self_signed != "no"
+
+
+def fingerprint(cert: x509.Certificate) -> str:
+    return ":".join(f"{b:02X}" for b in hashlib.sha256(cert.dump()).digest())
+
+
+def common_name(cert: x509.Certificate) -> str:
+    return cert.subject.native.get("common_name") or cert.subject.human_friendly
+
+
+def load_trust(require: bool = True) -> tuple[list[x509.Certificate], list[x509.Certificate]]:
     roots, others = [], []
     for path in sorted(p for p in TRUST_DIR.rglob("*") if p.suffix in (".crt", ".pem")):
         cert = load_cert(path)
-        # self_signed is "no", "maybe" or "yes": a string, so test it explicitly.
         # Only self-signed roots are anchors, intermediates just help build chains.
-        (roots if cert.self_signed != "no" else others).append(cert)
-    if not roots:
-        sys.exit(f"signed-print: no trust roots in {TRUST_DIR}")
+        (roots if is_root(cert) else others).append(cert)
+    if require and not roots:
+        sys.exit(f"signed-print: no trust roots in {TRUST_DIR}, see --add-root")
     return roots, others
 
 
@@ -106,6 +139,8 @@ def report(statuses: list[PdfSignatureStatus]) -> bool:
         print(f"  coverage:  {st.coverage.name.lower().replace('_', ' ')}")
         if not good:
             print("\n" + st.pretty_print_details(), file=sys.stderr)
+        if st.intact and st.valid and not st.trusted:
+            print("  hint: unknown issuer, see its chain with --show-chain", file=sys.stderr)
     return ok
 
 
@@ -157,11 +192,127 @@ def flatten(src: Path, dst: Path) -> None:
     )  # fmt: skip
 
 
+def issuer_urls(cert: x509.Certificate) -> list[str]:
+    aia = cert.authority_information_access_value or []
+    return [
+        ad["access_location"].native
+        for ad in aia
+        if ad["access_method"].native == "ca_issuers"
+    ]
+
+
+def find_issuer(
+    cert: x509.Certificate, pool: list[x509.Certificate]
+) -> tuple[x509.Certificate | None, str]:
+    """Issuer from the certs at hand, else from the cert's CA Issuers (AIA) link."""
+    for c in pool:
+        if c.subject == cert.issuer:
+            return c, "embedded or trusted"
+    for url in issuer_urls(cert):
+        if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310
+                fetched = parse_certs(resp.read())
+        except Exception as e:  # noqa: BLE001
+            print(f"    could not fetch {url}: {e}", file=sys.stderr)
+            continue
+        for c in fetched:
+            if c.subject == cert.issuer:
+                return c, url
+    return None, ""
+
+
+def show_chain(pdf: Path) -> None:
+    """Walk each signer's chain to its root, save the root, print what to check."""
+    roots, others = load_trust(require=False)
+    trusted = {fingerprint(r) for r in roots}
+    with pdf.open("rb") as f:
+        sigs = PdfFileReader(f).embedded_signatures
+        if not sigs:
+            sys.exit(f"signed-print: {pdf.name} has no signatures")
+        for i, sig in enumerate(sigs, 1):
+            print(f"Signature {i}:")
+            pool = list(sig.other_embedded_certs) + roots + others
+            cert, source, depth = sig.signer_cert, "signature", 0
+            while True:
+                print(f"  {'  ' * depth}{common_name(cert)}   [{source}]")
+                if is_root(cert):
+                    break
+                parent, source = find_issuer(cert, pool)
+                if parent is None or depth > 8:
+                    print(f"  {'  ' * depth}  issuer not found: {cert.issuer.human_friendly}")
+                    print("  Get the root from the CA's website, then use --add-root.")
+                    break
+                cert, depth = parent, depth + 1
+            if not is_root(cert):
+                continue
+            fp = fingerprint(cert)
+            print(f"\n  root:    {cert.subject.human_friendly}")
+            print(f"  valid:   {cert.not_valid_before:%Y-%m-%d} to {cert.not_valid_after:%Y-%m-%d}")
+            print(f"  SHA-256: {fp}")
+            if fp in trusted:
+                print("  status:  already trusted")
+                continue
+            out = Path.cwd() / f"{slug(common_name(cert))}.crt"
+            out.write_bytes(pem.armor("CERTIFICATE", cert.dump()))
+            print("  status:  NOT trusted")
+            print(f"  saved:   {out}")
+            print("\n  Check that SHA-256 against the CA's official website, then run:")
+            print(f"    signed-print --add-root {out}")
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "root"
+
+
+def add_root(path: Path, assume_yes: bool) -> None:
+    """Trust a self-signed root: save it as PEM where TRUST_DIR is fed from."""
+    if not path.is_file():
+        sys.exit(f"signed-print: {path}: no such file")
+    roots = [c for c in parse_certs(path.read_bytes()) if is_root(c)]
+    if len(roots) != 1:
+        sys.exit(
+            f"signed-print: {path} must hold exactly one self-signed root certificate "
+            "(an intermediate is not enough, see --show-chain)"
+        )
+    cert = roots[0]
+    fp = fingerprint(cert)
+    print(f"root:    {cert.subject.human_friendly}")
+    print(f"valid:   {cert.not_valid_before:%Y-%m-%d} to {cert.not_valid_after:%Y-%m-%d}")
+    print(f"SHA-256: {fp}")
+    if fp in {fingerprint(r) for r in load_trust(require=False)[0]}:
+        print("Already trusted, nothing to do.")
+        return
+    print("signed-print will accept every signature this CA (or any CA under it) issues.")
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            sys.exit("signed-print: not a terminal, pass --yes to confirm")
+        if input("Trust this root? [y/N] ").strip().lower() not in ("y", "yes"):
+            sys.exit("Not added.")
+
+    repo = Path(TRUST_REPO).expanduser() if TRUST_REPO else None
+    dest_dir = repo / ".local/share/signed-print/trust" if repo else TRUST_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{slug(common_name(cert))}.crt"
+    if dest.exists():
+        dest = dest_dir / f"{slug(common_name(cert))}-{fp.replace(':', '')[:8].lower()}.crt"
+    dest.write_bytes(pem.armor("CERTIFICATE", cert.dump()))
+    print(f"Saved {dest}")
+    if repo:
+        stow = shutil.which("stow") or sys.exit("signed-print: stow not found, run it yourself")
+        subprocess.run(
+            [stow, "--no-folding", "-d", str(repo.parent), "-t", str(Path.home()), repo.name],
+            check=True,
+        )
+        print(f"Linked into {TRUST_DIR}. Commit it in {repo.parent} to use it on other Macs.")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Verify a signed PDF, then write a flattened copy showing it verified."
     )
-    ap.add_argument("pdf", type=Path)
+    ap.add_argument("pdf", type=Path, nargs="?")
     ap.add_argument("-o", "--output", type=Path, help="default: ~/Downloads/<name>_printed_<stamp>.pdf")
     ap.add_argument(
         "--revocation",
@@ -170,11 +321,26 @@ def main() -> None:
         help="soft-fail (default) tolerates an unreachable OCSP/CRL server",
     )
     ap.add_argument("--check", action="store_true", help="verify only, write nothing")
+    ap.add_argument(
+        "--show-chain",
+        action="store_true",
+        help="show each signer's chain up to its root, and save an untrusted root to ./",
+    )
+    ap.add_argument("--add-root", type=Path, metavar="CERT", help="trust this root certificate")
+    ap.add_argument("--yes", action="store_true", help="with --add-root, skip the prompt")
     args = ap.parse_args()
 
+    if args.add_root:
+        add_root(args.add_root.expanduser(), args.yes)
+        return
+    if args.pdf is None:
+        ap.error("a PDF is required unless --add-root is given")
     pdf = args.pdf.expanduser()
     if not pdf.is_file():
         sys.exit(f"signed-print: {pdf}: no such file")
+    if args.show_chain:
+        show_chain(pdf)
+        return
 
     if not report(asyncio.run(validate(pdf, args.revocation))):
         sys.exit("signed-print: not all signatures are valid, nothing written")

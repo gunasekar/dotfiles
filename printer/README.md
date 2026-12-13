@@ -65,24 +65,52 @@ picture of a check made on this machine. Anyone who needs proof must check the
 original signed PDF, or the issuer's own online verification.
 
 The script runs through `uv run --script`, which installs its Python dependencies
-(`pyhanko`, `pikepdf`, declared inline in the script) into a cached environment on
-first use. Needs `uv` and `ghostscript` (both in the Brewfile).
+(`pyhanko`, `pikepdf`, `certifi`, declared inline in the script) into a cached
+environment on first use. Needs `uv` and `ghostscript` (both in the Brewfile).
 
 ### Trust roots
 
-`trust/` holds public CA certificates in PEM form, named `.crt` because the repo's
-`.gitignore` excludes `*.pem`. Self-signed ones are trust anchors.
-The rest are intermediates, bundled so verification works offline.
+`signed-print` trusts only the self-signed root certificates in
+`~/.local/share/signed-print/trust/` (`.crt` or `.pem`, PEM or DER). It ignores
+the macOS Keychain and Acrobat's trust list. Other certificates there are treated as
+intermediates: they help build a chain offline, but trust nothing by themselves.
+Missing intermediates are downloaded from each certificate's CA Issuers link.
 
-| File | Certificate | Source |
-|---|---|---|
-| `cca-india-2022.crt` | CCA India 2022 (root of Indian e-signatures) | cca.gov.in root certificate page. Same key as in Acrobat's trust list |
-| `verasys-ca-2022.crt` | Verasys CA 2022 | AIA URL in the sub-CA certificate |
-| `verasys-sub-ca-2022.crt` | Verasys Sub CA 2022 | AIA URL in the signer's certificate |
+This repo is public, so it ships no roots: which CAs to trust is a personal choice.
+Keep them in a private stow package and point `SIGNED_PRINT_TRUST_REPO` at it, for
+example in a private shell file:
 
-To trust another issuer, add its root as a `.crt` here. Check the fingerprint against
-the CA's official site before adding it: a root here makes the script accept
-anything that CA signs.
+```bash
+export SIGNED_PRINT_TRUST_REPO="$HOME/.dotfiles-private/signed-print"
+# package layout: signed-print/.local/share/signed-print/trust/<ca>.crt
+```
+
+Without it, `--add-root` saves straight into `~/.local/share/signed-print/trust/`
+on this machine only.
+
+### Trusting a new issuer
+
+When a PDF fails with `integrity: intact` but `trusted: NO`, the signer's CA is
+unknown. (If integrity is `BROKEN`, stop: the file was altered.)
+
+```bash
+signed-print new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
+signed-print --add-root ./<ca>.crt         # shows the fingerprint, asks, saves and stows it
+signed-print new.pdf                       # now verifies
+```
+
+1. `--show-chain` follows each certificate's CA Issuers link up to the self-signed
+   root, prints the root's SHA-256 fingerprint, and saves it in the current
+   directory if it isn't trusted yet.
+2. Compare that fingerprint with the CA's official website before going on. Those
+   links only point at a file, and nothing vouches for it. A root makes the
+   script accept every signature that CA, or any CA under it, issues. For Indian
+   e-signatures the root is a CCA India certificate, published at
+   <https://www.cca.gov.in/root_certificate.html>.
+3. `--add-root` refuses anything that isn't a self-signed root, asks for
+   confirmation (`--yes` skips the prompt), and writes the root as `<ca>.crt` into
+   `$SIGNED_PRINT_TRUST_REPO`, then restows that package. Commit it there to use it
+   on your other Macs, and run `stow --no-folding signed-print` on them after pulling.
 
 ## Removal
 

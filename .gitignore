@@ -104,8 +104,6 @@ debug.txt
 *.key
 *.pem
 *.crt
-# Public CA certificates signed-print trusts (no private keys)
-!printer/.local/share/signed-print/trust/*.crt
 *.p12
 *.pfx
 credentials.json
