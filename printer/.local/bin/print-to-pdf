@@ -24,5 +24,13 @@ title=$(sed -n -e 's/^%%Title:[[:space:]]*//p' "$tmp" | head -n1 |
 title=${title%%_}
 out="$HOME/Downloads/${title:-print}_printed_$(date +%Y%m%d-%H%M%S).pdf"
 
+# pdfwrite's defaults re-encode images as JPEG and downsample them, which blurs
+# scanned pages. Keep image data lossless (Flate) at full resolution. Acrobat sends
+# CMYK to a PostScript printer, so convert back to RGB for on-screen use.
 gs -q -dSAFER -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sPAPERSIZE=a4 \
+  -sColorConversionStrategy=RGB \
+  -dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode \
+  -dAutoFilterGrayImages=false -dGrayImageFilter=/FlateEncode \
+  -dDownsampleColorImages=false -dDownsampleGrayImages=false \
+  -dDownsampleMonoImages=false \
   -sOutputFile="$out" "$tmp"

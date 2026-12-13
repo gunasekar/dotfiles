@@ -26,7 +26,7 @@ Needs `ghostscript` (in the Brewfile).
 |---|---|---|
 | CUPS queue `Print_to_PDF` | `lpadmin`, run by `install.sh` | Generic PostScript driver, device `socket://127.0.0.1:9100` |
 | `local.guna.print-to-pdf` | `~/Library/LaunchAgents/` | launchd listens on `127.0.0.1:9100` and starts the script once per connection |
-| `print-to-pdf` | `~/.local/bin/` | Reads the PostScript job from stdin, runs `gs` (pdfwrite, A4) into `~/Downloads` |
+| `print-to-pdf` | `~/.local/bin/` | Reads the PostScript job from stdin, runs `gs` (pdfwrite, A4, lossless images at full resolution) into `~/Downloads` |
 
 The listener is bound to loopback only, so nothing else on the network can print
 through it. It isn't a resident process: launchd holds the socket and only runs the
