@@ -38,15 +38,19 @@ from pyhanko_certvalidator.fetchers.aiohttp_fetchers import AIOHttpFetcherBacken
 TRUST_DIR = Path.home() / ".local/share/signed-print/trust"
 
 # Legacy Acrobat signature appearances (layers n0..n4) leave n1 (validity mark) and
-# n4 (status text) for the validating viewer to fill. These are what Acrobat
-# shows for a valid signature: a tick and "Signature valid".
+# n4 (status text) for the validating viewer to fill. These reproduce what Acrobat
+# draws there for a valid signature, measured from an Acrobat print: a green tick
+# with a white halo and dark drop shadow, and "Signature valid" in 24.9pt Helvetica.
 TICK = b"""% DSValid
 q
-0.06 0.65 0.3 rg 0.1 0.1 0.1 RG 4 w 1 j
-8 52 m 35 22 l 92 92 l 82 100 l 36 44 l 18 62 l h B
+1 g 40.50 10.64 m 9.04 41.58 l 19.76 56.29 l 40.07 32.06 l 75.26 92.50 l 89.29 81.96 l f
+0.137 0.122 0.125 rg
+43.56 7.50 m 13.72 37.16 l 22.39 48.72 l 42.71 24.50 l 78.50 85.36 l 90.91 76.18 l f
+0.008 0.69 0.294 rg 0.137 0.122 0.125 RG 1.275 w 4 M
+41.09 11.75 m 11.17 41.41 l 19.93 53.06 l 40.24 28.83 l 75.94 89.70 l 88.44 80.52 l b
 Q
 """
-STATUS = b"BT /F1 14 Tf 2 80 Td (Signature valid) Tj ET\n"
+STATUS = b"0.137 0.122 0.125 rg BT /F1 24.894 Tf 0 76.783 Td (Signature valid) Tj ET\n"
 
 
 def load_cert(path: Path) -> x509.Certificate:
