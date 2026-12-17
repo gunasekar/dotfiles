@@ -112,6 +112,29 @@ pyhanko-certvalidator, cryptography, aiohttp, pikepdf with qpdf, lxml, Pillow,
 certifi). `uv cache clean` and `uv python uninstall` remove them again. It doesn't
 need Ghostscript.
 
+### Using pdfverify without these dotfiles
+
+`pdfverify` is one self-contained file, so it works on any Mac (or Linux) with `uv`,
+without the rest of this repo or the Print to PDF printer:
+
+```bash
+brew install uv            # Linux: see https://docs.astral.sh/uv/getting-started/installation/
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/gunasekar/dotfiles/main/printer/.local/bin/pdfverify \
+  -o ~/.local/bin/pdfverify
+chmod +x ~/.local/bin/pdfverify
+pdfverify some-signed.pdf  # needs ~/.local/bin on PATH
+```
+
+If `~/.local/bin` isn't on `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to
+`~/.zshrc`. The first run downloads Python and the libraries (about 140 MB, a few
+seconds) and needs internet access; later runs reuse them. Each user starts with no
+trusted roots and decides on the first signature they verify. On Linux the Apple
+root-store check shows "not checked (not macOS)".
+
+To remove it: `rm ~/.local/bin/pdfverify`, `rm -r ~/.local/share/pdfverify`, then
+`uv cache clean` (and `uv python uninstall --all` if nothing else uses uv's Pythons).
+
 ### Compared with poppler's `pdfsig`
 
 `pdfsig` (already installed) checks the same cryptography, and can report

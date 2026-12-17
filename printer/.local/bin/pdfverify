@@ -44,6 +44,11 @@ from pyhanko.sign.validation import async_validate_pdf_signature  # noqa: E402
 from pyhanko.sign.validation.status import PdfSignatureStatus  # noqa: E402
 from pyhanko_certvalidator import ValidationContext  # noqa: E402
 from pyhanko_certvalidator.authority import CertTrustAnchor  # noqa: E402
+from pyhanko_certvalidator.errors import (  # noqa: E402
+    CertificateFetchError,
+    CRLFetchError,
+    OCSPFetchError,
+)
 from pyhanko_certvalidator.fetchers.aiohttp_fetchers import AIOHttpFetcherBackend  # noqa: E402
 
 # A python.org Python has no CA bundle for TLS until "Install Certificates" is run, so
@@ -89,6 +94,9 @@ Q
 STATUS = b"0.137 0.122 0.125 rg BT /F1 24.894 Tf 0 76.783 Td (Signature valid) Tj ET\n"
 
 VALID, EXPIRED_OK, INVALID = "VALID", "EXPIRED_OK", "INVALID"
+
+# Network lookups that failed during this run, to report rather than hide.
+NETWORK_GAPS: set[str] = set()
 
 
 def die(msg: str) -> None:
@@ -355,11 +363,48 @@ def open_reader(f, password: str | None) -> PdfFileReader:
     return reader
 
 
+class TolerantBackend(AIOHttpFetcherBackend):
+    """aiohttp fetchers whose timeouts fail the way pyHanko expects.
+
+    pyhanko-certvalidator turns aiohttp.ClientError into its own fetch errors, which
+    it handles (--revocation soft-fail tolerates failed revocation lookups, a failed
+    certificate download just leaves the chain incomplete), but a timeout escapes as
+    TimeoutError and kills the run. Convert those too, and note every failed lookup.
+    """
+
+    def get_fetchers(self):
+        fetchers = super().get_fetchers()
+        fetchers.ocsp_fetcher.fetch = self._tolerant(
+            fetchers.ocsp_fetcher.fetch, OCSPFetchError, "OCSP revocation server"
+        )
+        fetchers.crl_fetcher.fetch = self._tolerant(
+            fetchers.crl_fetcher.fetch, CRLFetchError, "CRL revocation list"
+        )
+        fetchers.cert_fetcher.fetch_certs = self._tolerant(
+            fetchers.cert_fetcher.fetch_certs, CertificateFetchError, "issuer certificate download"
+        )
+        return fetchers
+
+    @staticmethod
+    def _tolerant(fetch, error, kind):
+        async def wrapped(*args, **kwargs):
+            try:
+                return await fetch(*args, **kwargs)
+            except error:
+                NETWORK_GAPS.add(f"{kind} unreachable or gave no usable answer")
+                raise
+            except (TimeoutError, OSError) as e:
+                NETWORK_GAPS.add(f"{kind} didn't respond in time")
+                raise error(f"{kind} fetch failed: {e!r}") from e
+
+        return wrapped
+
+
 async def validate(
     pdf: Path, password: str | None, revocation: str, moment: datetime | None = None
 ) -> list[tuple[PdfSignatureStatus, object]]:
     roots, others = load_trust()
-    backend = AIOHttpFetcherBackend()
+    backend = TolerantBackend()
     try:
         vc = ValidationContext(
             # Anchors carry the root's validity dates, so an expired root fails.
@@ -474,6 +519,11 @@ def verify(pdf: Path, password: str | None, revocation: str) -> list[str]:
                         verdict, as_of = EXPIRED_OK, then
         report(i, st, verdict, as_of)
         verdicts.append(verdict)
+    if NETWORK_GAPS:
+        print("\nNote: some network lookups failed: " + "; ".join(sorted(NETWORK_GAPS)) + ".")
+        print("      Failed revocation lookups are tolerated with --revocation soft-fail")
+        print("      (the default), so revocation may not have been checked. Use")
+        print("      --revocation hard-fail to require it, or try again later.")
     return verdicts
 
 
@@ -523,6 +573,12 @@ def stamp(src: Path, out: Path, password: str | None) -> None:
         for key in ("/AcroForm", "/Perms"):
             if key in pdf.Root:
                 del pdf.Root[key]
+        # qpdf compresses an empty stream into zero bytes marked /FlateDecode, which is
+        # invalid Flate data, and poppler then drops the page's whole content. Seen with
+        # decrypted PDFs. A lone newline is a no-op in content and compresses validly.
+        for obj in pdf.objects:
+            if isinstance(obj, pikepdf.Stream) and not obj.read_bytes():
+                obj.write(b"\n")
         pdf.save(out, encryption=False)
     print(f"Wrote {out}")
 
