@@ -47,23 +47,54 @@ things: it verifies that a PDF's signatures chain to a root you trust and, when
 asked with `--stamp`, writes a copy stamped as verified.
 
 ```bash
-pdfverify certificate.pdf                 # verify only, exit 0 if valid, 1 if not
+pdfverify certificate.pdf                 # verify only, never writes a file
 pdfverify certificate.pdf --stamp         # verify, then write ~/Downloads/certificate_verified_<stamp>.pdf
 pdfverify certificate.pdf -o out.pdf      # same, to out.pdf (-o implies --stamp)
+pdfverify locked.pdf --password secret    # password-protected PDFs
 pdfverify certificate.pdf --revocation hard-fail
+pdfverify --add-root CCAIndia2022.cer     # trust a root you downloaded from the CA's site
 ```
 
-Without `--stamp` it never writes a file, so running it just to check is safe.
+Exit codes: `0` every signature is valid, `2` valid only as of the signing time
+because a certificate has since expired, `1` anything else.
 
-1. It validates every signature with [pyHanko](https://github.com/MatthiasValvekens/pyHanko):
-   the file must be unchanged since signing, the whole file must be signed, and the
-   signer's certificate must chain to a root in `~/.local/share/pdfverify/trust/`.
-   It checks revocation (OCSP/CRL) and by default tolerates an unreachable server
-   (`soft-fail`, as Acrobat does). If any check fails it writes nothing and exits 1.
-2. With `--stamp`, and only then, it fills the signature's validity layers, a tick and "Signature
-   valid" in place of the "?", the way Acrobat displays a verified signature.
-3. Ghostscript flattens the result, keeping images lossless at full resolution, like
-   `print-to-pdf`.
+### What it checks
+
+Every signature, with [pyHanko](https://github.com/MatthiasValvekens/pyHanko):
+
+| Check | Fails when |
+|---|---|
+| Integrity | Any signed byte changed ("BROKEN, the file was altered") |
+| Changes after signing | A later revision changes content or structure. Extra signatures, form filling, comments and validation data are allowed and reported |
+| Trust | The signer's chain doesn't reach a root in `~/.local/share/pdfverify/trust/`, a link's signature doesn't verify, or the root is outside its validity dates |
+| Validity and revocation | A certificate is expired or revoked. Revocation (OCSP/CRL) by default tolerates an unreachable server (`soft-fail`, as Acrobat does) |
+
+The report names the root that vouched for each signature, with its fingerprint, and
+whether the signing time is a trusted timestamp or only claimed by the signer.
+
+**Expired certificates.** Signer certificates last a year or two, and a document
+outlives them. When a certificate has expired since signing, `pdfverify` checks
+the signature as of its signing time instead, and says so:
+
+```text
+Signature 1: VALID AS OF SIGNING TIME, CERTIFICATE NOW EXPIRED
+  warning:    Bob's certificate expired on 2028-07-20. The signature checks out as of
+              2026-12-11, the signing time it claims, which no timestamp proves.
+              Verify it further before relying on it, ...
+```
+
+It exits `2`, and `--stamp` asks before stamping such a document (and doesn't
+stamp it when run without a terminal). Deciding whether to rely on it is up to you.
+
+### Stamping
+
+With `--stamp`, and only when every signature is valid:
+
+1. It fills the signature's validity layers, a tick and "Signature valid" in place of
+   the "?", the way Acrobat displays a verified signature. Signatures without those
+   layers keep their appearance, as in an Acrobat print.
+2. Ghostscript flattens the result, keeping images lossless at full resolution, like
+   `print-to-pdf`. The copy is never password-protected, even if the original was.
 
 Like a print from Acrobat, the output has no digital signature left: the tick is a
 picture of a check made on this machine. Anyone who needs proof must check the
@@ -79,8 +110,8 @@ environment on first use. Needs `uv` and `ghostscript` (both in the Brewfile).
 "Certificate is Trusted", but only after you import the root and every intermediate
 into an NSS database with `certutil` and pass `-nssdir`. Its `-aia` option did not
 fetch this certificate's missing intermediates when tested. `pdfverify` adds a
-plain-file trust folder, downloads missing intermediates, `--show-chain` and
-`--add-root` to manage trust, a single valid/not-valid exit code, and `--stamp`.
+plain-file trust folder, downloads missing intermediates, the guided trust
+decision below, expiry handling, a single exit code, and `--stamp`.
 
 ### Trust roots
 
@@ -89,31 +120,58 @@ No repo ships or syncs them. `pdfverify` trusts only the self-signed root
 certificates in `~/.local/share/pdfverify/trust/` (`.crt` or `.pem`, PEM or DER), and
 ignores the macOS Keychain and Acrobat's trust list. Other certificates there are
 treated as intermediates: they help build a chain offline, but trust nothing by
-themselves. Missing intermediates are downloaded from each certificate's CA Issuers
-link.
+themselves. To stop trusting a root, delete its file.
+
+Nothing can prove a root genuine from inside a PDF: a root signs itself. The
+decision is yours, and the tool's job is to give you what you need to make it.
 
 ### Trusting a new issuer
 
-When a PDF fails with `integrity: intact` but `trusted: NO`, the signer's CA is
-unknown. (If integrity is `BROKEN`, stop: the file was altered.)
+When a signature is intact but its root isn't trusted, and `pdfverify` runs in a
+terminal, it shows the chain and the root and asks:
 
-```bash
-pdfverify new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
-pdfverify --add-root ./<ca>.crt         # shows the fingerprint, asks, saves it
-pdfverify new.pdf                       # now verifies
+```text
+Signature 1 (NANDA KUMAR): the signer's root is not trusted on this Mac.
+  Chain, with each link's signature checked:
+    NANDA KUMAR                ✓ signed by ↓    (embedded in PDF)
+    Verasys Sub CA 2022        ✓ signed by ↓    (downloaded: https://www.vsign.in/...)
+    Verasys CA 2022            ✓ signed by ↓    (downloaded: https://www.vsign.in/...)
+    CCA India 2022             ✓ self-signed    (downloaded: http://www.cca.gov.in/...)  ⚠ plain http
+
+  Root to decide on:
+    Name:            Common Name: CCA India 2022, Organization: India PKI, Country: IN
+    Valid:           2022-02-02 → 2042-02-02
+    SHA-256:         9A:3F:D3:17:...:4C:D8
+    SHA-1:           A7:9E:41:38:...:69:91
+    Self-signature:  ✓ valid
+
+  Independent checks:
+    macOS system roots:  not present
+    Known publisher:     Controller of Certifying Authorities (CCA), Government of India
+                         https://www.cca.gov.in/root_certificate.html
+                         Download the certificate there and compare its SHA-256.
+
+  Trusting this root accepts every signature issued under it.
+  Trust it on this Mac? [y/N]
 ```
 
-1. `--show-chain` follows each certificate's CA Issuers link up to the self-signed
-   root, prints the root's SHA-256 fingerprint, and saves it in the current
-   directory if it isn't trusted yet.
-2. Compare that fingerprint with the CA's official website before going on. Those
-   links only point at a file, and nothing vouches for it. A root makes the
-   script accept every signature that CA, or any CA under it, issues. For Indian
-   e-signatures the root is a CCA India certificate, published at
-   <https://www.cca.gov.in/root_certificate.html>.
-3. `--add-root` refuses anything that isn't a self-signed root, asks for
-   confirmation (`--yes` skips the prompt), and saves it as `<ca>.crt` in
-   `~/.local/share/pdfverify/trust/` on this machine only.
+- **The chain is checked first.** Each certificate's signature is verified with the
+  key above it, and the root's self-signature too. A chain that doesn't link up, a
+  tampered file, or a root outside its validity dates is never offered.
+- **Only independent sources are suggested.** Everything inside the PDF and its
+  certificates is controlled by whoever made the file, so links found there are
+  shown as "downloaded from", never as places to verify. The two independent checks
+  are Apple's root store (if the root is there with the same fingerprint, Apple
+  trusts it, and a *different* certificate under the same name blocks the offer)
+  and a short built-in list of official publishers (`KNOWN_PUBLISHERS` in the
+  script, CCA India for now).
+- **y** saves the root to `~/.local/share/pdfverify/trust/` and verifies again.
+  **N**, or no terminal (a script), leaves trust unchanged and the check fails.
+
+`--add-root FILE` is the cautious route: download the root from the CA's official
+site yourself and hand it over. It shows the same root details and independent
+checks, refuses anything that isn't a valid, in-date, self-signed root, and asks
+(`--yes` skips the prompt). No PDF is needed.
 
 ## Removal
 
