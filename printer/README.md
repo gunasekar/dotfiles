@@ -2,8 +2,8 @@
 
 A **Print to PDF** printer for macOS (macOS only). Print to it from any app and the
 job lands in `~/Downloads` as `<document>_printed_<timestamp>.pdf`. Alongside it,
-[`signed-print`](#verify-and-print-without-acrobat-signed-print) verifies a signed
-PDF and writes the same output without Acrobat.
+[`pdfstamp`](#verify-and-stamp-without-acrobat-pdfstamp) verifies a signed PDF and
+writes the same output without Acrobat.
 
 It exists for apps that won't let you use the "Save as PDF" button in the macOS print
 dialog. Acrobat is one. It refuses ("Saving a PDF file when printing is not
@@ -40,19 +40,21 @@ Because the queue uses a PPD driver, `lpadmin` warns that printer drivers are
 deprecated. A future CUPS release may drop them, and then the queue would need an
 IPP Everywhere equivalent.
 
-## Verify and print without Acrobat: `signed-print`
+## Verify and stamp without Acrobat: `pdfstamp`
 
-`signed-print` does the Acrobat round trip in one command, on any Mac:
+`pdfstamp` does the Acrobat round trip in one command, on any Mac. It does two
+things: it verifies that a PDF's signatures chain to a root you trust, and only
+then writes a copy stamped as verified.
 
 ```bash
-signed-print certificate.pdf            # verify, then write ~/Downloads/certificate_printed_<stamp>.pdf
-signed-print certificate.pdf --check    # verify only
-signed-print certificate.pdf -o out.pdf --revocation hard-fail
+pdfstamp certificate.pdf            # verify, then write ~/Downloads/certificate_printed_<stamp>.pdf
+pdfstamp certificate.pdf --check    # verify only, exit 0 or 1
+pdfstamp certificate.pdf -o out.pdf --revocation hard-fail
 ```
 
 1. It validates every signature with [pyHanko](https://github.com/MatthiasValvekens/pyHanko):
    the file must be unchanged since signing, the whole file must be signed, and the
-   signer's certificate must chain to a root in `~/.local/share/signed-print/trust/`.
+   signer's certificate must chain to a root in `~/.local/share/pdfstamp/trust/`.
    It checks revocation (OCSP/CRL) and by default tolerates an unreachable server
    (`soft-fail`, as Acrobat does). If any check fails it writes nothing and exits 1.
 2. Only then does it fill the signature's validity layers, a tick and "Signature
@@ -70,23 +72,13 @@ environment on first use. Needs `uv` and `ghostscript` (both in the Brewfile).
 
 ### Trust roots
 
-`signed-print` trusts only the self-signed root certificates in
-`~/.local/share/signed-print/trust/` (`.crt` or `.pem`, PEM or DER). It ignores
-the macOS Keychain and Acrobat's trust list. Other certificates there are treated as
-intermediates: they help build a chain offline, but trust nothing by themselves.
-Missing intermediates are downloaded from each certificate's CA Issuers link.
-
-This repo is public, so it ships no roots: which CAs to trust is a personal choice.
-Keep them in a private stow package and point `SIGNED_PRINT_TRUST_REPO` at it, for
-example in a private shell file:
-
-```bash
-export SIGNED_PRINT_TRUST_REPO="$HOME/.dotfiles-private/signed-print"
-# package layout: signed-print/.local/share/signed-print/trust/<ca>.crt
-```
-
-Without it, `--add-root` saves straight into `~/.local/share/signed-print/trust/`
-on this machine only.
+Trust is per machine: whoever runs `pdfstamp` decides which roots that Mac trusts.
+No repo ships or syncs them. `pdfstamp` trusts only the self-signed root
+certificates in `~/.local/share/pdfstamp/trust/` (`.crt` or `.pem`, PEM or DER), and
+ignores the macOS Keychain and Acrobat's trust list. Other certificates there are
+treated as intermediates: they help build a chain offline, but trust nothing by
+themselves. Missing intermediates are downloaded from each certificate's CA Issuers
+link.
 
 ### Trusting a new issuer
 
@@ -94,9 +86,9 @@ When a PDF fails with `integrity: intact` but `trusted: NO`, the signer's CA is
 unknown. (If integrity is `BROKEN`, stop: the file was altered.)
 
 ```bash
-signed-print new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
-signed-print --add-root ./<ca>.crt         # shows the fingerprint, asks, saves and stows it
-signed-print new.pdf                       # now verifies
+pdfstamp new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
+pdfstamp --add-root ./<ca>.crt         # shows the fingerprint, asks, saves it
+pdfstamp new.pdf                       # now verifies
 ```
 
 1. `--show-chain` follows each certificate's CA Issuers link up to the self-signed
@@ -108,9 +100,8 @@ signed-print new.pdf                       # now verifies
    e-signatures the root is a CCA India certificate, published at
    <https://www.cca.gov.in/root_certificate.html>.
 3. `--add-root` refuses anything that isn't a self-signed root, asks for
-   confirmation (`--yes` skips the prompt), and writes the root as `<ca>.crt` into
-   `$SIGNED_PRINT_TRUST_REPO`, then restows that package. Commit it there to use it
-   on your other Macs, and run `stow --no-folding signed-print` on them after pulling.
+   confirmation (`--yes` skips the prompt), and saves it as `<ca>.crt` in
+   `~/.local/share/pdfstamp/trust/` on this machine only.
 
 ## Removal
 

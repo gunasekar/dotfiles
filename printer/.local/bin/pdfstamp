@@ -6,7 +6,7 @@
 """Verify a signed PDF's signatures, then write a flattened "printed" copy.
 
 Does what printing from Acrobat does, without Acrobat: validates every signature
-against the trust roots in ~/.local/share/signed-print/trust, and only if all of
+against the trust roots in ~/.local/share/pdfstamp/trust, and only if all of
 them are valid writes <name>_printed_<stamp>.pdf with the validity mark shown as
 verified. --show-chain and --add-root help trust a new issuer. See
 printer/README.md.
@@ -45,10 +45,9 @@ from pyhanko_certvalidator.fetchers.aiohttp_fetchers import AIOHttpFetcherBacken
 # HTTPS fetches of issuer certificates (urllib here, aiohttp in pyHanko) would fail.
 os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
-TRUST_DIR = Path.home() / ".local/share/signed-print/trust"
-# Optional stow package that owns TRUST_DIR, e.g. ~/.dotfiles-private/signed-print.
-# When set, --add-root saves roots there and restows, so they sync through that repo.
-TRUST_REPO = os.environ.get("SIGNED_PRINT_TRUST_REPO")
+# Per-machine trust: whoever runs pdfstamp decides which roots this Mac trusts.
+# Nothing here is synced through a repo.
+TRUST_DIR = Path.home() / ".local/share/pdfstamp/trust"
 
 # Legacy Acrobat signature appearances (layers n0..n4) leave n1 (validity mark) and
 # n4 (status text) for the validating viewer to fill. These reproduce what Acrobat
@@ -101,7 +100,7 @@ def load_trust(require: bool = True) -> tuple[list[x509.Certificate], list[x509.
         # Only self-signed roots are anchors, intermediates just help build chains.
         (roots if is_root(cert) else others).append(cert)
     if require and not roots:
-        sys.exit(f"signed-print: no trust roots in {TRUST_DIR}, see --add-root")
+        sys.exit(f"pdfstamp: no trust roots in {TRUST_DIR}, see --add-root")
     return roots, others
 
 
@@ -119,7 +118,7 @@ async def validate(pdf: Path, revocation: str) -> list[PdfSignatureStatus]:
         with pdf.open("rb") as f:
             sigs = PdfFileReader(f).embedded_signatures
             if not sigs:
-                sys.exit(f"signed-print: {pdf.name} has no signatures")
+                sys.exit(f"pdfstamp: {pdf.name} has no signatures")
             return [await async_validate_pdf_signature(s, vc) for s in sigs]
     finally:
         await backend.close()
@@ -177,7 +176,7 @@ def mark_valid(src: Path, dst: Path) -> int:
 
 def flatten(src: Path, dst: Path) -> None:
     """Render annotations into the page, as printing does, keeping images lossless."""
-    gs = shutil.which("gs") or sys.exit("signed-print: ghostscript (gs) not found")
+    gs = shutil.which("gs") or sys.exit("pdfstamp: ghostscript (gs) not found")
     subprocess.run(
         [
             gs, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=pdfwrite",
@@ -230,7 +229,7 @@ def show_chain(pdf: Path) -> None:
     with pdf.open("rb") as f:
         sigs = PdfFileReader(f).embedded_signatures
         if not sigs:
-            sys.exit(f"signed-print: {pdf.name} has no signatures")
+            sys.exit(f"pdfstamp: {pdf.name} has no signatures")
         for i, sig in enumerate(sigs, 1):
             print(f"Signature {i}:")
             pool = list(sig.other_embedded_certs) + roots + others
@@ -259,7 +258,7 @@ def show_chain(pdf: Path) -> None:
             print("  status:  NOT trusted")
             print(f"  saved:   {out}")
             print("\n  Check that SHA-256 against the CA's official website, then run:")
-            print(f"    signed-print --add-root {out}")
+            print(f"    pdfstamp --add-root {out}")
 
 
 def slug(text: str) -> str:
@@ -267,13 +266,13 @@ def slug(text: str) -> str:
 
 
 def add_root(path: Path, assume_yes: bool) -> None:
-    """Trust a self-signed root: save it as PEM where TRUST_DIR is fed from."""
+    """Trust a self-signed root on this machine: save it as PEM in TRUST_DIR."""
     if not path.is_file():
-        sys.exit(f"signed-print: {path}: no such file")
+        sys.exit(f"pdfstamp: {path}: no such file")
     roots = [c for c in parse_certs(path.read_bytes()) if is_root(c)]
     if len(roots) != 1:
         sys.exit(
-            f"signed-print: {path} must hold exactly one self-signed root certificate "
+            f"pdfstamp: {path} must hold exactly one self-signed root certificate "
             "(an intermediate is not enough, see --show-chain)"
         )
     cert = roots[0]
@@ -284,28 +283,19 @@ def add_root(path: Path, assume_yes: bool) -> None:
     if fp in {fingerprint(r) for r in load_trust(require=False)[0]}:
         print("Already trusted, nothing to do.")
         return
-    print("signed-print will accept every signature this CA (or any CA under it) issues.")
+    print("pdfstamp will accept every signature this CA (or any CA under it) issues.")
     if not assume_yes:
         if not sys.stdin.isatty():
-            sys.exit("signed-print: not a terminal, pass --yes to confirm")
+            sys.exit("pdfstamp: not a terminal, pass --yes to confirm")
         if input("Trust this root? [y/N] ").strip().lower() not in ("y", "yes"):
             sys.exit("Not added.")
 
-    repo = Path(TRUST_REPO).expanduser() if TRUST_REPO else None
-    dest_dir = repo / ".local/share/signed-print/trust" if repo else TRUST_DIR
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"{slug(common_name(cert))}.crt"
+    TRUST_DIR.mkdir(parents=True, exist_ok=True)
+    dest = TRUST_DIR / f"{slug(common_name(cert))}.crt"
     if dest.exists():
-        dest = dest_dir / f"{slug(common_name(cert))}-{fp.replace(':', '')[:8].lower()}.crt"
+        dest = TRUST_DIR / f"{slug(common_name(cert))}-{fp.replace(':', '')[:8].lower()}.crt"
     dest.write_bytes(pem.armor("CERTIFICATE", cert.dump()))
-    print(f"Saved {dest}")
-    if repo:
-        stow = shutil.which("stow") or sys.exit("signed-print: stow not found, run it yourself")
-        subprocess.run(
-            [stow, "--no-folding", "-d", str(repo.parent), "-t", str(Path.home()), repo.name],
-            check=True,
-        )
-        print(f"Linked into {TRUST_DIR}. Commit it in {repo.parent} to use it on other Macs.")
+    print(f"Saved {dest} (trusted on this machine only)")
 
 
 def main() -> None:
@@ -337,13 +327,13 @@ def main() -> None:
         ap.error("a PDF is required unless --add-root is given")
     pdf = args.pdf.expanduser()
     if not pdf.is_file():
-        sys.exit(f"signed-print: {pdf}: no such file")
+        sys.exit(f"pdfstamp: {pdf}: no such file")
     if args.show_chain:
         show_chain(pdf)
         return
 
     if not report(asyncio.run(validate(pdf, args.revocation))):
-        sys.exit("signed-print: not all signatures are valid, nothing written")
+        sys.exit("pdfstamp: not all signatures are valid, nothing written")
     if args.check:
         return
 
