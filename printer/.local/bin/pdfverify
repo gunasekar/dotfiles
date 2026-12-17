@@ -7,7 +7,7 @@
 
 Validates every signature against the trust roots in ~/.local/share/pdfverify/trust.
 With --stamp, and only if all of them are valid, it also does what printing from
-Acrobat does, without Acrobat: writes <name>_printed_<stamp>.pdf with the validity
+Acrobat does, without Acrobat: writes <name>_verified_<stamp>.pdf with the validity
 mark shown as verified. --show-chain and --add-root help trust a new issuer. See
 printer/README.md.
 """
@@ -313,7 +313,7 @@ def main() -> None:
         "-o",
         "--output",
         type=Path,
-        help="where --stamp writes (implies --stamp); default: ~/Downloads/<name>_printed_<stamp>.pdf",
+        help="where --stamp writes (implies --stamp); default: ~/Downloads/<name>_verified_<stamp>.pdf",
     )
     ap.add_argument(
         "--revocation",
@@ -348,7 +348,7 @@ def main() -> None:
         return
 
     out = args.output or Path.home() / "Downloads" / (
-        f"{pdf.stem}_printed_{time.strftime('%Y%m%d-%H%M%S')}.pdf"
+        f"{pdf.stem}_verified_{time.strftime('%Y%m%d-%H%M%S')}.pdf"
     )
     with tempfile.TemporaryDirectory() as tmp:
         marked = Path(tmp) / "marked.pdf"

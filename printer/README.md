@@ -48,7 +48,7 @@ asked with `--stamp`, writes a copy stamped as verified.
 
 ```bash
 pdfverify certificate.pdf                 # verify only, exit 0 if valid, 1 if not
-pdfverify certificate.pdf --stamp         # verify, then write ~/Downloads/certificate_printed_<stamp>.pdf
+pdfverify certificate.pdf --stamp         # verify, then write ~/Downloads/certificate_verified_<stamp>.pdf
 pdfverify certificate.pdf -o out.pdf      # same, to out.pdf (-o implies --stamp)
 pdfverify certificate.pdf --revocation hard-fail
 ```
