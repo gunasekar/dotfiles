@@ -2,8 +2,8 @@
 
 A **Print to PDF** printer for macOS (macOS only). Print to it from any app and the
 job lands in `~/Downloads` as `<document>_printed_<timestamp>.pdf`. Alongside it,
-[`pdfstamp`](#verify-and-stamp-without-acrobat-pdfstamp) verifies a signed PDF and
-writes the same output without Acrobat.
+[`pdfverify`](#verify-and-stamp-without-acrobat-pdfverify) verifies a signed PDF and,
+with `--stamp`, writes the same output without Acrobat.
 
 It exists for apps that won't let you use the "Save as PDF" button in the macOS print
 dialog. Acrobat is one. It refuses ("Saving a PDF file when printing is not
@@ -40,24 +40,27 @@ Because the queue uses a PPD driver, `lpadmin` warns that printer drivers are
 deprecated. A future CUPS release may drop them, and then the queue would need an
 IPP Everywhere equivalent.
 
-## Verify and stamp without Acrobat: `pdfstamp`
+## Verify and stamp without Acrobat: `pdfverify`
 
-`pdfstamp` does the Acrobat round trip in one command, on any Mac. It does two
-things: it verifies that a PDF's signatures chain to a root you trust, and only
-then writes a copy stamped as verified.
+`pdfverify` does the Acrobat round trip in one command, on any Mac. It does two
+things: it verifies that a PDF's signatures chain to a root you trust and, when
+asked with `--stamp`, writes a copy stamped as verified.
 
 ```bash
-pdfstamp certificate.pdf            # verify, then write ~/Downloads/certificate_printed_<stamp>.pdf
-pdfstamp certificate.pdf --check    # verify only, exit 0 or 1
-pdfstamp certificate.pdf -o out.pdf --revocation hard-fail
+pdfverify certificate.pdf                 # verify only, exit 0 if valid, 1 if not
+pdfverify certificate.pdf --stamp         # verify, then write ~/Downloads/certificate_printed_<stamp>.pdf
+pdfverify certificate.pdf -o out.pdf      # same, to out.pdf (-o implies --stamp)
+pdfverify certificate.pdf --revocation hard-fail
 ```
+
+Without `--stamp` it never writes a file, so running it just to check is safe.
 
 1. It validates every signature with [pyHanko](https://github.com/MatthiasValvekens/pyHanko):
    the file must be unchanged since signing, the whole file must be signed, and the
-   signer's certificate must chain to a root in `~/.local/share/pdfstamp/trust/`.
+   signer's certificate must chain to a root in `~/.local/share/pdfverify/trust/`.
    It checks revocation (OCSP/CRL) and by default tolerates an unreachable server
    (`soft-fail`, as Acrobat does). If any check fails it writes nothing and exits 1.
-2. Only then does it fill the signature's validity layers, a tick and "Signature
+2. With `--stamp`, and only then, it fills the signature's validity layers, a tick and "Signature
    valid" in place of the "?", the way Acrobat displays a verified signature.
 3. Ghostscript flattens the result, keeping images lossless at full resolution, like
    `print-to-pdf`.
@@ -70,11 +73,20 @@ The script runs through `uv run --script`, which installs its Python dependencie
 (`pyhanko`, `pikepdf`, `certifi`, declared inline in the script) into a cached
 environment on first use. Needs `uv` and `ghostscript` (both in the Brewfile).
 
+### Compared with poppler's `pdfsig`
+
+`pdfsig` (already installed) checks the same cryptography, and can report
+"Certificate is Trusted", but only after you import the root and every intermediate
+into an NSS database with `certutil` and pass `-nssdir`. Its `-aia` option did not
+fetch this certificate's missing intermediates when tested. `pdfverify` adds a
+plain-file trust folder, downloads missing intermediates, `--show-chain` and
+`--add-root` to manage trust, a single valid/not-valid exit code, and `--stamp`.
+
 ### Trust roots
 
-Trust is per machine: whoever runs `pdfstamp` decides which roots that Mac trusts.
-No repo ships or syncs them. `pdfstamp` trusts only the self-signed root
-certificates in `~/.local/share/pdfstamp/trust/` (`.crt` or `.pem`, PEM or DER), and
+Trust is per machine: whoever runs `pdfverify` decides which roots that Mac trusts.
+No repo ships or syncs them. `pdfverify` trusts only the self-signed root
+certificates in `~/.local/share/pdfverify/trust/` (`.crt` or `.pem`, PEM or DER), and
 ignores the macOS Keychain and Acrobat's trust list. Other certificates there are
 treated as intermediates: they help build a chain offline, but trust nothing by
 themselves. Missing intermediates are downloaded from each certificate's CA Issuers
@@ -86,9 +98,9 @@ When a PDF fails with `integrity: intact` but `trusted: NO`, the signer's CA is
 unknown. (If integrity is `BROKEN`, stop: the file was altered.)
 
 ```bash
-pdfstamp new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
-pdfstamp --add-root ./<ca>.crt         # shows the fingerprint, asks, saves it
-pdfstamp new.pdf                       # now verifies
+pdfverify new.pdf --show-chain          # signer -> ... -> root, saves the root to ./<ca>.crt
+pdfverify --add-root ./<ca>.crt         # shows the fingerprint, asks, saves it
+pdfverify new.pdf                       # now verifies
 ```
 
 1. `--show-chain` follows each certificate's CA Issuers link up to the self-signed
@@ -101,7 +113,7 @@ pdfstamp new.pdf                       # now verifies
    <https://www.cca.gov.in/root_certificate.html>.
 3. `--add-root` refuses anything that isn't a self-signed root, asks for
    confirmation (`--yes` skips the prompt), and saves it as `<ca>.crt` in
-   `~/.local/share/pdfstamp/trust/` on this machine only.
+   `~/.local/share/pdfverify/trust/` on this machine only.
 
 ## Removal
 
