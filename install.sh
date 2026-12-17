@@ -80,6 +80,10 @@ stow -v git
 echo "  • bin → ~/.local/bin/keepawake"
 stow -v bin
 
+# pdfverify — see pdfverify/README.md. --no-folding: ~/.local/bin is shared.
+echo "  • pdfverify → ~/.local/bin/pdfverify"
+stow -v --no-folding pdfverify
+
 # Seed the machine-local brew ignore list (gitignored) from the committed
 # template so stow has a real file to symlink. Edit ~/.Brewfile.ignore per machine.
 [ -f "$DOTFILES/brew/.Brewfile.ignore" ] ||
@@ -153,23 +157,6 @@ if [[ "$(uname)" == "Darwin" ]]; then
       [[ -x "$src" ]] && ln -sfn "$src" "$HOME/.docker/cli-plugins/$plugin" && break
     done
   done
-
-  # Print to PDF printer — see printer/README.md. --no-folding: ~/.local/bin and
-  # ~/Library/LaunchAgents are shared with everything else that installs there.
-  # The agent and the CUPS queue aren't files, so set them up here, each only if
-  # missing. `|| echo` rather than letting set -e end the run: a missing printer is
-  # not worth skipping the git hook and version stamp below.
-  echo "  • Print to PDF printer → ~/.local/bin/print-to-pdf, launch agent, CUPS queue"
-  stow -v --no-folding printer
-  pdf_agent="local.guna.print-to-pdf"
-  launchctl print "gui/$(id -u)/$pdf_agent" &>/dev/null ||
-    launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$pdf_agent.plist" ||
-    echo "      could not load $pdf_agent"
-  if ! lpstat -p Print_to_PDF &>/dev/null; then
-    lpadmin -p Print_to_PDF -D "Print to PDF" -E -v socket://127.0.0.1:9100 \
-      -m drv:///sample.drv/generic.ppd -o PageSize=A4 2>&1 | grep -v deprecated
-    lpstat -p Print_to_PDF &>/dev/null || echo "      could not create the Print_to_PDF queue"
-  fi
 
   # Terminal.app profile — see terminal/README.md. Stow keeps the exported
   # .terminal file under ~/.config/terminal/; install.sh merges it into

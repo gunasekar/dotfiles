@@ -80,7 +80,7 @@ sudo dnf install git stow      # Fedora/RHEL
 ├── kitty/            # Kitty (alternate terminal) — see kitty/README.md
 ├── colima/           # Colima container runtime config (see colima/README.md)
 ├── devstack/         # Local dev Postgres + Floci via Compose (see devstack/README.md)
-├── printer/          # "Print to PDF" printer, macOS (see printer/README.md)
+├── pdfverify/        # Verify signed PDFs and stamp them as verified (see pdfverify/README.md)
 ├── lazygit/          # Lazygit Git TUI configuration
 ├── mpv/              # mpv player configuration
 ├── ranger/           # Ranger file manager configuration

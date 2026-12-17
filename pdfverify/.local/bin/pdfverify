@@ -10,7 +10,7 @@ When a signer's root isn't trusted yet, it shows the checked chain and the root'
 fingerprint, with independent places to confirm it, and asks whether to trust it.
 With --stamp, and only if every signature is valid, it also does what printing from
 Acrobat does, without Acrobat: writes <name>_verified_<stamp>.pdf with the validity
-mark shown as verified. See printer/README.md.
+mark shown as verified. See pdfverify/docs/pdfverify.md.
 """
 
 from __future__ import annotations

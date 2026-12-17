@@ -65,7 +65,7 @@ configurations using GNU Stow.
 - Label is `local.guna.<job>`. `.local` is a reserved TLD, so the label claims
   no domain, and `guna` keeps it from colliding with other `local.*` agents.
 - `<job>` uses lowercase letters, digits and hyphens, and names the tool or
-  task (`colima`, `print-to-pdf`). Add a dotted sub-segment only to tell apart
+  task (`colima`, `backup`). Add a dotted sub-segment only to tell apart
   several jobs for one tool (`local.guna.backup.daily`).
 - Filename is the label plus `.plist`.
 - The plist lives in its tool's stow package at `<pkg>/Library/LaunchAgents/`,

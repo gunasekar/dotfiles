@@ -128,7 +128,7 @@ the rest of these dotfiles:
 ```bash
 brew install uv            # Linux: https://docs.astral.sh/uv/getting-started/installation/
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/gunasekar/dotfiles/main/printer/.local/bin/pdfverify \
+curl -fsSL https://raw.githubusercontent.com/gunasekar/dotfiles/main/pdfverify/.local/bin/pdfverify \
   -o ~/.local/bin/pdfverify
 chmod +x ~/.local/bin/pdfverify
 ```
