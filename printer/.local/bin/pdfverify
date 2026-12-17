@@ -22,10 +22,8 @@ import logging
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 import warnings
@@ -482,58 +480,50 @@ def verify(pdf: Path, password: str | None, revocation: str) -> list[str]:
 # --- stamping --------------------------------------------------------------------------
 
 
-def mark_valid(src: Path, dst: Path, password: str | None) -> int:
+def mark_valid(pdf: pikepdf.Pdf) -> int:
     """Fill the validity layers of legacy signature appearances. Returns count."""
     marked = 0
-    with pikepdf.open(src, password=password or "") as pdf:
-        for page in pdf.pages:
-            for annot in page.get("/Annots", []):
-                field = annot if "/FT" in annot else annot.get("/Parent", {})
-                if field.get("/FT") != "/Sig" or "/AP" not in annot:
-                    continue
-                frm = annot.AP.N.get("/Resources", {}).get("/XObject", {}).get("/FRM")
-                layers = frm.get("/Resources", {}).get("/XObject", {}) if frm else {}
-                if "/n1" in layers:
-                    layers.n1.write(TICK)
-                if "/n4" in layers:
-                    font = pdf.make_indirect(
-                        pikepdf.Dictionary(
-                            Type=pikepdf.Name.Font,
-                            Subtype=pikepdf.Name.Type1,
-                            BaseFont=pikepdf.Name.Helvetica,
-                            Encoding=pikepdf.Name.WinAnsiEncoding,
-                        )
+    for page in pdf.pages:
+        for annot in page.get("/Annots", []):
+            field = annot if "/FT" in annot else annot.get("/Parent", {})
+            if field.get("/FT") != "/Sig" or "/AP" not in annot:
+                continue
+            frm = annot.AP.N.get("/Resources", {}).get("/XObject", {}).get("/FRM")
+            layers = frm.get("/Resources", {}).get("/XObject", {}) if frm else {}
+            if "/n1" in layers:
+                layers.n1.write(TICK)
+            if "/n4" in layers:
+                font = pdf.make_indirect(
+                    pikepdf.Dictionary(
+                        Type=pikepdf.Name.Font,
+                        Subtype=pikepdf.Name.Type1,
+                        BaseFont=pikepdf.Name.Helvetica,
+                        Encoding=pikepdf.Name.WinAnsiEncoding,
                     )
-                    layers.n4.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
-                    layers.n4.write(STATUS)
-                marked += "/n1" in layers
-        pdf.save(dst)  # saved without encryption: gs reads it next
+                )
+                layers.n4.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=font))
+                layers.n4.write(STATUS)
+            marked += "/n1" in layers
     return marked
 
 
-def flatten(src: Path, dst: Path) -> None:
-    """Render annotations into the page, as printing does, keeping images lossless."""
-    gs = shutil.which("gs") or die("ghostscript (gs) not found")
-    subprocess.run(
-        [
-            gs, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=pdfwrite",
-            "-dPrinted", "-dPreserveAnnots=false", "-dShowAcroForm=true",
-            "-dAutoFilterColorImages=false", "-dColorImageFilter=/FlateEncode",
-            "-dAutoFilterGrayImages=false", "-dGrayImageFilter=/FlateEncode",
-            "-dDownsampleColorImages=false", "-dDownsampleGrayImages=false",
-            "-dDownsampleMonoImages=false",
-            f"-sOutputFile={dst}", str(src),
-        ],
-        check=True,
-    )  # fmt: skip
+def stamp(src: Path, out: Path, password: str | None) -> None:
+    """Mark signatures valid, then flatten them into the page as printing does.
 
-
-def stamp(pdf: Path, out: Path, password: str | None) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        marked = Path(tmp) / "marked.pdf"
-        if not mark_valid(pdf, marked, password):
+    qpdf (via pikepdf) draws each printable annotation's appearance into the page
+    content and drops the annotation. Everything else, page images included, is
+    copied as is, so the output matches the original byte for byte outside the
+    signature boxes.
+    """
+    with pikepdf.open(src, password=password or "") as pdf:
+        if not mark_valid(pdf):
             print("  (no legacy validity mark to fill, appearance left as signed)")
-        flatten(marked, out)
+        pdf.flatten_annotations(mode="print")
+        # The signature fields and their permissions no longer apply to the copy.
+        for key in ("/AcroForm", "/Perms"):
+            if key in pdf.Root:
+                del pdf.Root[key]
+        pdf.save(out, encryption=False)
     print(f"Wrote {out}")
 
 

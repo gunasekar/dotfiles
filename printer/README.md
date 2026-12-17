@@ -93,16 +93,24 @@ With `--stamp`, and only when every signature is valid:
 1. It fills the signature's validity layers, a tick and "Signature valid" in place of
    the "?", the way Acrobat displays a verified signature. Signatures without those
    layers keep their appearance, as in an Acrobat print.
-2. Ghostscript flattens the result, keeping images lossless at full resolution, like
-   `print-to-pdf`. The copy is never password-protected, even if the original was.
+2. It flattens the signature boxes into the page with qpdf (through pikepdf) and
+   drops the signature fields. Everything else, page images included, is copied
+   unchanged, so outside the signature boxes the copy renders exactly like the
+   original. The copy is never password-protected, even if the original was.
 
 Like a print from Acrobat, the output has no digital signature left: the tick is a
 picture of a check made on this machine. Anyone who needs proof must check the
 original signed PDF, or the issuer's own online verification.
 
-The script runs through `uv run --script`, which installs its Python dependencies
-(`pyhanko`, `pikepdf`, `certifi`, declared inline in the script) into a cached
-environment on first use. Needs `uv` and `ghostscript` (both in the Brewfile).
+### Requirements
+
+Only `uv` (in the Brewfile). The script runs through `uv run --script`, which on
+first use downloads a Python and the libraries declared inline in the script into
+uv's own cache, isolated from the rest of the system. Measured on macOS arm64:
+about 75 MB for the Python and 65 MB for the libraries (pyHanko and
+pyhanko-certvalidator, cryptography, aiohttp, pikepdf with qpdf, lxml, Pillow,
+certifi). `uv cache clean` and `uv python uninstall` remove them again. It doesn't
+need Ghostscript.
 
 ### Compared with poppler's `pdfsig`
 
