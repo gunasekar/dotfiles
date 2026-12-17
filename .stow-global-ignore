@@ -19,6 +19,7 @@ _darcs
 \#.*\#       # emacs autosave files
 
 ^/README.*
+^/docs          # per-package documentation, not dotfiles
 ^/LICENSE.*
 ^/COPYING
 
